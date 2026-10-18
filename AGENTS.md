@@ -37,7 +37,7 @@ pre-fork thread/event-loop checks.
 ## Style
 
 - `make format` — `ruff format` + `ruff check --fix` over `src/` and `testing/`.
-- `make lint` — `ruff check src testing` (same as CI).
+- `make lint` — `ruff check src testing` (same as CI; `select = ["ALL"]` with per-file ignores).
 - `make typecheck` — `pyright` (strict mode; `reportPrivateUsage = false` because the plugin
   deliberately reaches into pytest internals).
 - Line length: 100. Target: Python 3.10.
@@ -46,9 +46,10 @@ pre-fork thread/event-loop checks.
 
 ## Gotchas
 
-- **Version only in `pyproject.toml`.** The pre-commit hook auto-bumps patch on any `src/` change;
-  `version-guard` enforces this in CI too. Use `make bump TYPE=minor|major` for non-patch releases.
-  Never hand-edit the version and never use `--no-verify` to skip the hook.
+- **Version:** the `__version__` literal in `src/pytest_parallex/__init__.py`, which hatchling reads
+  so `pyproject.toml` never disagrees. Do not edit it by hand: the pre-commit hook auto-bumps it when
+  anything under `src/` changes, and CI's version-guard enforces that a `src/` change carries a bump.
+  Use `make bump TYPE=minor|major` for non-patch releases. Never use `--no-verify` to skip the hook.
 - **pytest >= 8.1 hard requirement** (not 8.0). `FixtureManager.getfixturedefs` changed signature
   between 8.0 and 8.1; the plugin passes a `Node`, not a nodeid string. Keep the floor.
 - **pytest-xdist is an intentional dev dependency**, not a stale leftover. The suite asserts that
@@ -64,6 +65,7 @@ pre-fork thread/event-loop checks.
 - **macOS fork caveats.** `_scproxy` (urllib/botocore) is disarmed automatically in workers.
   The ObjC `+initialize` trap is not; `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` is the escape
   hatch. If workers still die, use `--parallel=process`.
-- **Coverage under fork** needs `patch = ["fork"]` + `parallel = true` in `[tool.coverage.run]`
-  *and* `COVERAGE_PROCESS_START=pyproject.toml` in the environment. Without the env var, the
-  patch is silently inert and worker lines are counted as unexecuted.
+- **Coverage under fork** — For projects that USE this plugin: add `patch = ["fork"]` +
+  `parallel = true` to `[tool.coverage.run]` *and* set `COVERAGE_PROCESS_START=pyproject.toml`
+  in the environment. Without the env var, the patch is silently inert and worker lines are
+  counted as unexecuted.
