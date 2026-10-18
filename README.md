@@ -1,36 +1,70 @@
 # pytest-parallex
 
-Run pytest in parallel with `scope="session"` fixtures that actually run once.
+Parallel pytest where `scope="session"` means session: fork-based warm workers that inherit
+session fixtures, plus thread, async and process modes. For suites whose session fixtures
+are expensive — a container, a login, a compiled asset — and should exist once per run, not
+once per worker.
+
+## Install
 
 ```bash
 pip install pytest-parallex
 pytest --parallel=fork
 ```
 
-The draw is the fixture model — one container for the run instead of one per worker, and
-fixtures you write the obvious way. It's also usually [faster than xdist](#is-it-faster-than-xdist),
-because it forks warm instead of booting an interpreter per worker.
+Requires Python 3.10+ and pytest 8.1+. `fork` is Linux-first (macOS works with caveats,
+see below); `thread`, `async` and `process` run anywhere.
 
-## Why
+## Quickstart
 
-xdist starts each worker as a separate interpreter, and each one runs its own session. So a
-`scope="session"` fixture runs once per worker. The xdist docs say this and suggest a
+A session fixture that counts how many times its body runs, used by eight tests across
+four modules:
+
+```python
+# conftest.py
+import pytest
+
+@pytest.fixture(scope="session")
+def server():
+    with open("boots", "a") as fh:   # count how many times this body runs
+        fh.write("x")
+    return "postgres://localhost/app"
+```
+
+```python
+# test_mod1.py … test_mod4.py
+def test_a(server): assert server
+def test_b(server): assert server
+```
+
+```console
+$ pytest -q -n 4                                   # pytest-xdist
+8 passed in 0.65s
+$ wc -c boots
+4                                                  # one boot per worker
+
+$ pytest -q --parallel=fork --parallel-workers=4   # pytest-parallex
+pytest-parallex fork: 4 worker(s), 8 claim(s) | session fixtures: 1 hoisted
+8 passed in 0.10s
+$ wc -c boots
+1                                                  # one boot per run
+```
+
+The summary line is printed on every parallel run: how many workers ran, how many claims
+they raced for, and what happened to each session fixture (`hoisted`, `per-worker`, or
+`FAILED to hoist`). "8 passed" alone cannot tell a parallel run from a serial one; this
+line can.
+
+## Why pytest-parallex
+
+xdist starts each worker as a fresh interpreter, and each one runs its own session. So a
+`scope="session"` fixture runs once *per worker*. The xdist docs say this and suggest a
 `FileLock` workaround. You can't fix it in your conftest — there's no point in xdist's
 design where one process could build something and hand it to the others.
 
 Forking gives you that point. `--parallel=fork` collects the tests, runs your session
-fixtures, and then forks. Each child inherits the already-built fixtures through
-copy-on-write and uses them without re-running anything.
-
-Counting how many times the fixture body actually runs:
-
-```console
-$ pytest -n 4                                  # pytest-xdist
-8 passed        session fixture ran 4 times
-
-$ pytest --parallel=fork --parallel-workers=4  # pytest-parallex
-8 passed        session fixture ran 1 time
-```
+fixtures in the controller, and then forks. Each child inherits the already-built fixture
+results through copy-on-write and never re-runs them.
 
 ```python
 @pytest.fixture(scope="session")
@@ -39,7 +73,42 @@ def postgres():
         yield pg.get_connection_url()              # every worker gets this URL
 ```
 
-One container, one login, one compiled asset per run, and no lockfile.
+What that buys:
+
+- **One copy of the resource, not N.** Eight xdist workers boot eight Postgres
+  containers: 8x the memory, 8x the Docker daemon pressure, 8x whatever you pay per seat
+  or per API call. Here it's one.
+- **You write the fixture the obvious way.** No `FileLock`, no shared tmpdir, no "am I
+  worker gw0" branch.
+- **No per-worker interpreter boot.** A forked child starts warm, at about a millisecond,
+  instead of re-importing and re-collecting the suite.
+
+What it does not do:
+
+- It does not make a session fixture that holds a live connection, thread or event loop
+  fork-safe. Such fixtures must stay in the workers (see [Fork safety](#fork-safety)).
+- It does not split a module that owns a module- or class-scoped fixture across workers.
+  That module runs on one worker, so the fixture is set up once for it.
+- It does not run `fork` on Windows. Use `--parallel=process` there.
+- It is not a drop-in `-n` replacement with xdist's full option surface (`--dist`
+  strategies, `--loadgroup`, remote hosts). It covers the four modes below.
+
+### Is it faster?
+
+Usually, though speed isn't the main reason to reach for it. Both tools run your tests on
+N processes; the difference is startup. Measured on 16 cores:
+
+| suite | xdist | parallex fork | |
+|---|---|---|---|
+| 4 modules, 64 quick tests | 1.39s | 0.33s | fork skips 16 interpreter boots |
+| 4 modules, 32 slow tests | 2.62s | 1.30s | ~2x |
+| 1 module, 16 slow tests | 2.02s | 0.76s | tests dealt individually fill the machine |
+
+The honest limit: a module that owns a module- or class-scoped fixture stays on one
+worker. If one giant such module dominates your runtime, xdist (which re-runs that fixture
+per worker) can still spread it wider — at the cost of running it N times.
+[docs/benchmarks.md](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/docs/benchmarks.md)
+has the method, and the measurements that looked convincing and were wrong.
 
 ## Modes
 
@@ -49,53 +118,36 @@ pytest --parallel=fork --parallel-workers=8
 
 | mode | isolation | `scope="session"` runs | use when |
 |---|---|---|---|
-| `fork` | process per worker, warm | once, in the controller | Linux (macOS: see the caveat below), process quiet at fork time |
+| `fork` | process per worker, forked warm from the controller | once, in the controller | Linux (macOS: see below), process quiet at fork time |
 | `thread` | shared address space | once | tests are I/O-bound and don't mind sharing globals |
-| `async` | shared address space | once | same as `thread`, driven from an event loop |
-| `process` | fresh interpreter per worker | once per worker | tests mutate process-global state, Windows, or macOS |
+| `async` | shared address space, driven from an event loop | once | same as `thread` |
+| `process` | fresh interpreter per worker | once per worker | tests mutate process-global state, Windows, or when fork refuses |
 
-`--parallel-workers` defaults to `auto` (CPU count).
+`--parallel-workers` defaults to `auto` (CPU count; override with the
+`pytest_parallex_auto_num_workers` hook).
 
-## Is it faster than xdist?
+## Key features
 
-Usually yes, though speed isn't the main reason to reach for it.
-
-Both tools run your tests on N processes. The difference is startup: xdist spawns a fresh
-interpreter per worker and re-imports your suite in each; fork forks warm from a process
-that already imported everything, at about a millisecond per worker. So when both fill the
-machine, fork tends to come out ahead. Measured on 16 cores:
-
-| suite | xdist | parallex fork | |
-|---|---|---|---|
-| 4 modules, 64 quick tests | 1.39s | 0.33s | fork skips 16 interpreter boots |
-| 4 modules, 32 slow tests | 2.62s | 1.30s | ~2x |
-| 1 module, 16 slow tests | 2.02s | 0.76s | the case fork used to lose |
-
-That last row used to be fork's worst: it dealt work by whole module, so a single big file
-ran on one worker while xdist spread it across all of them. Now a module whose tests use
-only function and session fixtures is dealt test-by-test, so it fills the machine like
-xdist does — minus the per-worker interpreter startup.
-
-The honest limit that remains: a module that owns a **module- or class-scoped fixture**
-stays on one worker, because that is what keeps the fixture set up once for the module.
-Such a module can't use more than one core no matter what you pass to `--parallel-workers`.
-If one giant module with a module fixture dominates your runtime, xdist (which re-runs that
-fixture per worker) can still spread it wider — at the cost of running it N times.
-
-## So why use it?
-
-Because `scope="session"` means session, and that gets you two things.
-
-**One copy of the resource, not N.** Eight xdist workers boot eight Postgres containers.
-That's 8x the memory, 8x the disk, 8x the pressure on the Docker daemon — and if you're
-paying per seat, per API call, or per licence, 8x that too. Here it's one, and each worker
-gets a database on it. The wall clock barely moves; the resource bill does.
-
-**You write the fixture the obvious way.** No `FileLock`, no shared tmpdir, no "am I worker
-gw0" branch. The fixture that says it runs once runs once.
-
-[docs/benchmarks.md](https://gitlab.com/jorgeecardona/pytest-parallex/-/blob/main/docs/benchmarks.md) has the method, and the measurements that looked
-convincing and were wrong before the numbers above were re-taken.
+- **Session fixtures hoisted into the controller** under `fork`; children inherit the
+  cached result and the controller tears it down once, after every worker is done.
+- **Dynamic work claiming.** Forked workers race for work off a shared counter rather than
+  being dealt a static partition, so a slow module can't strand a worker. Modules using
+  only function and session fixtures are dealt test-by-test; modules owning a
+  module/class/package fixture stay whole.
+- **Fork-safety refusal, not a deadlock.** The run stops with a message naming the
+  offending thread or event loop. Logging `QueueListener` threads (litestar, anything
+  using `QueueHandler`) are stopped and restarted around the fork automatically.
+- **Per-worker fixtures with no new syntax.** A session fixture that requests `worker_id`
+  stays in the workers. One server for the run, one database per worker on it.
+- **xdist-compatible identity.** `worker_id` fixture and `PYTEST_XDIST_WORKER` /
+  `PYTEST_XDIST_WORKER_COUNT` environment variables, so suites written against xdist run
+  unchanged.
+- **Thread-safe fixtures under `thread`/`async`.** Shared fixtures are built exactly once
+  even when several workers request them at the same moment; function-scoped state is
+  per-thread.
+- **Coverage under fork** works (workers save their data before exiting).
+- **Dead workers are loud.** A worker killed mid-run (OOM, segfault) fails the run and says
+  which tests are missing, rather than letting them vanish.
 
 ## Fork safety
 
@@ -112,12 +164,9 @@ are running (Thread-1 (_monitor)). Move the offending setup into a fixture so it
 runs after the fork, or use --parallel=process.
 ```
 
-Logging `QueueListener` threads are the common case (litestar starts one at import, as does
-anything using `QueueHandler`), so those get stopped and restarted around the fork for you.
-
-This puts one constraint on a session fixture: what it builds has to survive a fork. An
-address survives — a URL, a path, a port. A live connection, a thread, or an event loop
-doesn't. So keep the server in the controller and open connections per worker:
+This puts one constraint on a hoisted session fixture: what it builds has to survive a
+fork. An address survives — a URL, a path, a port. A live connection, a thread, or an
+event loop doesn't. So keep the server in the controller and open connections per worker:
 
 ```python
 @pytest.fixture(scope="session")
@@ -132,8 +181,12 @@ def db(db_url):
     conn.close()
 ```
 
-If a session fixture can't survive the fork, `--parallex-no-session-scope` leaves them all
-to the workers and you're back to xdist's behaviour.
+A session fixture that fails in the controller is not fatal: it is left to the worker that
+needs it, which builds it fresh and attributes any real failure to the test that wanted
+it. The summary line reports it as `FAILED to hoist`; `PARALLEX_TRACE=1` prints why.
+
+If a session fixture can't survive the fork at all, `--parallex-no-session-scope` leaves
+them all to the workers and you're back to xdist's behaviour.
 
 ## Fixtures that differ per worker
 
@@ -160,15 +213,22 @@ def database_url(worker_id, postgres_server):   # per worker: asks for worker_id
     drop_database(url)
 ```
 
-One container for the run, one database per worker on it. Under xdist you'd need the
-filelock recipe to approximate this.
+`worker_id` is xdist's fixture name on purpose — it's what lets existing suites work
+unchanged. With both plugins installed, `--parallel` takes the name so you get a real
+per-worker id, and a plain `pytest -n 4` still gets xdist's. `parallex_worker_id` is an
+alias if you'd rather be explicit; it marks a fixture per-worker the same way.
 
-`worker_id` is xdist's fixture name and that's on purpose — it's what lets existing suites
-work unchanged. If you have both plugins installed, `--parallel` takes the name so you get
-a real per-worker id, and a plain `pytest -n 4` still gets xdist's. `parallex_worker_id` is
-an alias if you'd rather be explicit; it marks a fixture per-worker the same way.
+## Reference
 
-## Fixtures
+### Options
+
+| option | |
+|---|---|
+| `--parallel=MODE` | `thread`, `process`, `async` or `fork` |
+| `--parallel-workers=N` | worker count; default `auto` = CPU count |
+| `--parallex-no-session-scope` | don't hoist session fixtures into the controller (xdist's once-per-worker behaviour) |
+
+### Fixtures
 
 | fixture | gives you |
 |---|---|
@@ -177,7 +237,26 @@ an alias if you'd rather be explicit; it marks a fixture per-worker the same way
 | `parallex_mode` | the active mode, or `None` |
 | `parallex_setup_data` | whatever `pytest_parallex_setup` returned |
 
-## Hooks
+### Worker environment variables
+
+Some code reads worker identity where no fixture exists — at module import, in
+`pytest_collection_modifyitems`, in `pytest_sessionfinish`. scikit-learn elects a dataset
+downloader with `PYTEST_XDIST_WORKER == "gw0"`; scipy divides its BLAS thread pool by
+`PYTEST_XDIST_WORKER_COUNT`. Fork and process workers export what that code expects:
+
+| variable | value |
+|---|---|
+| `PYTEST_XDIST_WORKER` | `gw0`, `gw1`… — xdist's format, since consumers compare or parse it |
+| `PYTEST_XDIST_WORKER_COUNT` | how many workers this run has |
+| `PYTEST_PARALLEX_WORKER` | the native id: `f0`, `w1`… |
+| `PYTEST_PARALLEX_WORKER_COUNT` | same count, under the native name |
+
+The controller sets none of these — under fork, that includes everything pre-fork, so a
+hoisted session fixture sees the same environment it would under xdist's controller.
+Thread and async workers share one `os.environ`, so those modes set nothing; use the
+`worker_id` fixture there.
+
+### Hooks
 
 ```python
 # conftest.py
@@ -198,45 +277,28 @@ def pytest_parallex_auto_num_workers(config):
 - `--maxfail` won't cut a fork run short. Workers finish the group they claimed and the
   controller replays the reports afterwards, so the count is right but the run isn't
   stopped early.
-- a module that owns a module- or class-scoped fixture runs on one worker (that's what
-  keeps the fixture set up once for it). Modules using only function and session fixtures
-  are split across workers freely.
-- fork is Linux-first; on Windows use `--parallel=process`. **On macOS, forked children
-  can be killed by Apple frameworks** — you see a "Python quit unexpectedly" dialog per
-  worker and `no tests ran`. Two distinct traps, diagnosed on a real suite:
-
-  * **`_scproxy` segfault** (the one actually hit): urllib's proxy lookup calls the
-    SystemConfiguration framework, which is not fork-safe — botocore reaches it on every
-    client creation, so any AWS test can trigger it ([CPython #105912](https://github.com/python/cpython/issues/105912),
-    [bpo-31818](https://bugs.python.org/issue31818)). **The plugin disarms this one
-    automatically in workers** by stubbing the `*_macosx_sysconf` leaves, which the
-    original functions resolve at call time — so it holds even for code that captured
-    `proxy_bypass` by value at import (botocore does), and even for tests that wipe
-    `os.environ`. Verified on a 530-test suite: zero dead workers, and fork became the
-    fastest configuration on the machine (30.0s vs xdist's 38.2s). Workers therefore see
-    "no proxy configured" — a worker that must exercise real macOS proxy discovery can't
-    run under fork at all.
-  * **The ObjC `+initialize` trap**: the runtime crashes a forked child touching a
-    framework initialized pre-fork. Not disarmable from inside a running process;
-    `export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` (in your shell profile, before
-    Python starts) is Apple's escape hatch. Note it does **not** fix the `_scproxy` trap —
-    on the suite that hit this, it had no effect.
-
-  This is why multiprocessing defaults to spawn on macOS since Python 3.8. If workers
-  still die, `--parallel=process` is the dependable mode on macOS (530-test suite:
-  process 37.9s vs xdist 38.2s vs serial ~133s — you lose fork's shared session fixtures,
-  not the parallelism).
-- thread and async don't get around the GIL. They help suites that wait, not suites that
-  compute.
-- Needs pytest 8.1 or newer. (8.0 changed the signature of an internal we rely on.)
+- A module that owns a module-, class- or package-scoped fixture runs on one worker.
+- `thread` and `async` don't get around the GIL. They help suites that wait, not suites
+  that compute. Tests under them share globals, `os.environ` and the working directory.
+- `fork` is Linux-first. On Windows use `--parallel=process`. **On macOS, forked children
+  can be killed by Apple frameworks** (a "Python quit unexpectedly" dialog per worker and
+  `no tests ran`). Two traps are disarmed automatically in workers: the `_scproxy` proxy
+  lookup ([CPython #105912](https://github.com/python/cpython/issues/105912); botocore
+  reaches it on every client creation) and DNS resolution via libinfo (real hostnames are
+  resolved in a short-lived subprocess). The Objective-C `+initialize` trap is not
+  disarmable from inside a running process; `export
+  OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` before Python starts is Apple's escape hatch.
+  If workers still die, `--parallel=process` is the dependable mode on macOS — you lose
+  the shared session fixtures, not the parallelism.
+- Needs pytest 8.1 or newer (8.0 changed the signature of an internal the fork runner
+  relies on).
 
 ## Coverage
 
 Under fork, workers are forked children, and two things conspire to silently undercount:
 coverage restarts collection in a forked child only when told how, and the worker exits via
 `os._exit`, which skips the exit hook coverage saves from (the plugin saves explicitly for
-you). The working recipe — measured missing lines went from "everything workers ran" to
-zero:
+you). The working recipe:
 
 ```toml
 # pyproject.toml
@@ -249,9 +311,15 @@ parallel = true
 COVERAGE_PROCESS_START=pyproject.toml pytest --parallel=fork --cov
 ```
 
-The env var is coverage's own switch for measuring in child processes; without it,
-`patch = fork` silently does nothing and every line that ran only in a worker counts as
-unexecuted. If your CI gates on coverage, set it in the job env.
+Without the env var, `patch = fork` silently does nothing and every line that ran only in a
+worker counts as unexecuted. If your CI gates on coverage, set it in the job env.
+
+## Links
+
+- Repository: <https://gitlab.com/cardona-oss/pytest-parallex>
+- PyPI: <https://pypi.org/project/pytest-parallex/>
+- Docs: <https://cardona-oss.gitlab.io/pytest-parallex/>
+- Changelog: [CHANGELOG.md](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/CHANGELOG.md)
 
 ## Developing
 
@@ -261,18 +329,10 @@ make install-hooks     # one-time, after cloning
 make check             # lint + typecheck + test, same as CI
 ```
 
-## Releasing
-
-The version in `pyproject.toml` is the source of truth, and releases are automated:
-
-1. The `pre-commit` hook bumps the patch version when a commit touches `src/` (run
-   `make install-hooks` once after cloning). Doc, test and config commits don't bump. For a
-   minor or major release, do it deliberately: `make bump TYPE=minor`.
-2. `version-guard` enforces the same rule in CI, so `--no-verify` and unhooked clones don't
-   get around it.
-3. `:release` runs on a green `main` pipeline and publishes via OIDC trusted publishing if
-   the version isn't on PyPI yet. Merging a version bump to `main` is the release — no tag,
-   no second pipeline.
+Releases are automated from a green `main` pipeline: the version in `pyproject.toml` is the source
+of truth, the `pre-commit` hook bumps the patch on any `src/` change (`make bump TYPE=minor` for a
+deliberate minor/major), `version-guard` enforces it in CI, and `:release` publishes via OIDC when
+the version is new on PyPI. [AGENTS.md](AGENTS.md) has the full build, test and release detail.
 
 ## License
 
