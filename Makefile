@@ -5,7 +5,7 @@
 # (format = write, bump, install-hooks) run a command directly here.
 # One-time setup after cloning:  make install-hooks
 .DEFAULT_GOAL := help
-.PHONY: help install-hooks format lint typecheck test check bump build
+.PHONY: help install-hooks format lint typecheck test check bump docs build
 
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -33,6 +33,9 @@ check: lint typecheck test ## the full CI test stage: lint + typecheck + test
 
 bump: ## bump __version__ in src/pytest_parallex/__init__.py -- TYPE=patch|minor|major (default patch)
 	./scripts/bump-version $(or $(TYPE),patch)
+
+docs: ## build the mkdocs site -- the CI :docs task
+	moon run :docs
 
 build: ## build sdist + wheel into dist/ -- the CI :build task
 	moon run :build
