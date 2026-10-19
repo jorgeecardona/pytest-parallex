@@ -3,7 +3,7 @@
 [![pipeline status](https://gitlab.com/cardona-oss/pytest-parallex/badges/main/pipeline.svg)](https://gitlab.com/cardona-oss/pytest-parallex/-/pipelines)
 [![PyPI version](https://img.shields.io/pypi/v/pytest-parallex.svg)](https://pypi.org/project/pytest-parallex/)
 [![Python versions](https://img.shields.io/pypi/pyversions/pytest-parallex.svg)](https://pypi.org/project/pytest-parallex/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/LICENSE)
 
 Parallel pytest where `scope="session"` means session: fork-based warm workers that inherit
 session fixtures, plus thread, async and process modes. For suites whose session fixtures
@@ -346,4 +346,4 @@ Releases publish themselves from a green `main` pipeline:
 
 ## License
 
-MIT © Jorge Cardona. See [LICENSE](LICENSE).
+MIT © Jorge Cardona. See [LICENSE](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/LICENSE).
