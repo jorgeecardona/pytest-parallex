@@ -1,59 +1,14 @@
 # pytest-parallex
 
+[![pipeline status](https://gitlab.com/cardona-oss/pytest-parallex/badges/main/pipeline.svg)](https://gitlab.com/cardona-oss/pytest-parallex/-/pipelines)
+[![PyPI version](https://img.shields.io/pypi/v/pytest-parallex.svg)](https://pypi.org/project/pytest-parallex/)
+[![Python versions](https://img.shields.io/pypi/pyversions/pytest-parallex.svg)](https://pypi.org/project/pytest-parallex/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Parallel pytest where `scope="session"` means session: fork-based warm workers that inherit
 session fixtures, plus thread, async and process modes. For suites whose session fixtures
 are expensive — a container, a login, a compiled asset — and should exist once per run, not
 once per worker.
-
-## Install
-
-```bash
-pip install pytest-parallex
-pytest --parallel=fork
-```
-
-Requires Python 3.10+ and pytest 8.1+. `fork` is Linux-first (macOS works with caveats,
-see below); `thread`, `async` and `process` run anywhere.
-
-## Quickstart
-
-A session fixture that counts how many times its body runs, used by eight tests across
-four modules:
-
-```python
-# conftest.py
-import pytest
-
-@pytest.fixture(scope="session")
-def server():
-    with open("boots", "a") as fh:   # count how many times this body runs
-        fh.write("x")
-    return "postgres://localhost/app"
-```
-
-```python
-# test_mod1.py … test_mod4.py
-def test_a(server): assert server
-def test_b(server): assert server
-```
-
-```console
-$ pytest -q -n 4                                   # pytest-xdist
-8 passed in 0.65s
-$ wc -c boots
-4                                                  # one boot per worker
-
-$ pytest -q --parallel=fork --parallel-workers=4   # pytest-parallex
-pytest-parallex fork: 4 worker(s), 8 claim(s) | session fixtures: 1 hoisted
-8 passed in 0.10s
-$ wc -c boots
-1                                                  # one boot per run
-```
-
-The summary line is printed on every parallel run: how many workers ran, how many claims
-they raced for, and what happened to each session fixture (`hoisted`, `per-worker`, or
-`FAILED to hoist`). "8 passed" alone cannot tell a parallel run from a serial one; this
-line can.
 
 ## Why pytest-parallex
 
@@ -110,21 +65,55 @@ per worker) can still spread it wider — at the cost of running it N times.
 [docs/benchmarks.md](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/docs/benchmarks.md)
 has the method, and the measurements that looked convincing and were wrong.
 
-## Modes
+## Install
 
 ```bash
-pytest --parallel=fork --parallel-workers=8
+pip install pytest-parallex
+pytest --parallel=fork
 ```
 
-| mode | isolation | `scope="session"` runs | use when |
-|---|---|---|---|
-| `fork` | process per worker, forked warm from the controller | once, in the controller | Linux (macOS: see below), process quiet at fork time |
-| `thread` | shared address space | once | tests are I/O-bound and don't mind sharing globals |
-| `async` | shared address space, driven from an event loop | once | same as `thread` |
-| `process` | fresh interpreter per worker | once per worker | tests mutate process-global state, Windows, or when fork refuses |
+Requires Python 3.10+ and pytest 8.1+. `fork` is Linux-first (macOS works with caveats,
+see below); `thread`, `async` and `process` run anywhere.
 
-`--parallel-workers` defaults to `auto` (CPU count; override with the
-`pytest_parallex_auto_num_workers` hook).
+## Quickstart
+
+A session fixture that counts how many times its body runs, used by eight tests across
+four modules:
+
+```python
+# conftest.py
+import pytest
+
+@pytest.fixture(scope="session")
+def server():
+    with open("boots", "a") as fh:   # count how many times this body runs
+        fh.write("x")
+    return "postgres://localhost/app"
+```
+
+```python
+# test_mod1.py … test_mod4.py
+def test_a(server): assert server
+def test_b(server): assert server
+```
+
+```console
+$ pytest -q -n 4                                   # pytest-xdist
+8 passed in 0.65s
+$ wc -c boots
+4                                                  # one boot per worker
+
+$ pytest -q --parallel=fork --parallel-workers=4   # pytest-parallex
+pytest-parallex fork: 4 worker(s), 8 claim(s) | session fixtures: 1 hoisted
+8 passed in 0.10s
+$ wc -c boots
+1                                                  # one boot per run
+```
+
+The summary line is printed on every parallel run: how many workers ran, how many claims
+they raced for, and what happened to each session fixture (`hoisted`, `per-worker`, or
+`FAILED to hoist`). "8 passed" alone cannot tell a parallel run from a serial one; this
+line can.
 
 ## Key features
 
@@ -148,6 +137,22 @@ pytest --parallel=fork --parallel-workers=8
 - **Coverage under fork** works (workers save their data before exiting).
 - **Dead workers are loud.** A worker killed mid-run (OOM, segfault) fails the run and says
   which tests are missing, rather than letting them vanish.
+
+## Modes
+
+```bash
+pytest --parallel=fork --parallel-workers=8
+```
+
+| mode | isolation | `scope="session"` runs | use when |
+|---|---|---|---|
+| `fork` | process per worker, forked warm from the controller | once, in the controller | Linux (macOS: see below), process quiet at fork time |
+| `thread` | shared address space | once | tests are I/O-bound and don't mind sharing globals |
+| `async` | shared address space, driven from an event loop | once | same as `thread` |
+| `process` | fresh interpreter per worker | once per worker | tests mutate process-global state, Windows, or when fork refuses |
+
+`--parallel-workers` defaults to `auto` (CPU count; override with the
+`pytest_parallex_auto_num_workers` hook).
 
 ## Fork safety
 
@@ -316,12 +321,12 @@ worker counts as unexecuted. If your CI gates on coverage, set it in the job env
 
 ## Links
 
-- Repository: <https://gitlab.com/cardona-oss/pytest-parallex>
-- PyPI: <https://pypi.org/project/pytest-parallex/>
-- Docs: <https://cardona-oss.gitlab.io/pytest-parallex/>
-- Changelog: [CHANGELOG.md](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/CHANGELOG.md)
+- **Repository:** https://gitlab.com/cardona-oss/pytest-parallex
+- **PyPI:** https://pypi.org/project/pytest-parallex/
+- **Changelog:** [CHANGELOG.md](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/CHANGELOG.md)
+- **Documentation:** <https://cardona-oss.gitlab.io/pytest-parallex/>
 
-## Developing
+## Contributing
 
 ```bash
 uv sync                # toolchain
@@ -329,11 +334,16 @@ make install-hooks     # one-time, after cloning
 make check             # lint + typecheck + test, same as CI
 ```
 
-Releases are automated from a green `main` pipeline: the version in `pyproject.toml` is the source
-of truth, the `pre-commit` hook bumps the patch on any `src/` change (`make bump TYPE=minor` for a
-deliberate minor/major), `version-guard` enforces it in CI, and `:release` publishes via OIDC when
-the version is new on PyPI. [AGENTS.md](AGENTS.md) has the full build, test and release detail.
+Releases publish themselves from a green `main` pipeline:
+
+- **Version** lives in `src/pytest_parallex/__init__.py` (hatchling reads it, so `pyproject.toml`
+  never disagrees).
+- **Pre-commit hook** bumps the patch on any `src/` change; `make bump TYPE=minor` for a
+  deliberate minor/major. `version-guard` enforces it in CI.
+- **`:release`** publishes via OIDC when the version is new on PyPI.
+
+[CONTRIBUTING.md](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/CONTRIBUTING.md) has the toolchain and release process; [AGENTS.md](https://gitlab.com/cardona-oss/pytest-parallex/-/blob/main/AGENTS.md) has the build, test and convention detail for coding agents.
 
 ## License
 
-MIT
+MIT © Jorge Cardona. See [LICENSE](LICENSE).
