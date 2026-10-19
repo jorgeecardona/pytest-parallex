@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from pytest_parallex._env import worker_environ
 from pytest_parallex._loop import raise_if_collection_failed
 from pytest_parallex._reports import (
     ENV_REPORT_PATH,
@@ -82,6 +83,7 @@ class ProcessRunner:
                 executor.submit(
                     _run_worker_subprocess,
                     worker_id=f"w{i}",
+                    worker_count=len(chunks),
                     nodeids=chunk,
                     rootdir=rootdir,
                     base_args=base_args,
@@ -185,7 +187,7 @@ def _get_base_args(config: pytest.Config) -> list[str]:
 
 
 def _worker_environment(
-    worker_id: str, report_path: str, base_environment: dict[str, str]
+    worker_id: str, worker_count: int, report_path: str, base_environment: dict[str, str]
 ) -> dict[str, str]:
     """The subprocess environment for one worker, coverage-namespaced.
 
@@ -199,14 +201,16 @@ def _worker_environment(
     """
     environment = dict(base_environment)
     environment["PYTEST_PARALLEL_WORKER"] = worker_id
+    environment.update(worker_environ(worker_id, worker_count))
     environment[ENV_REPORT_PATH] = report_path
     coverage_file = environment.get("COVERAGE_FILE", ".coverage")
     environment["COVERAGE_FILE"] = f"{coverage_file}.{worker_id}"
     return environment
 
 
-def _run_worker_subprocess(
+def _run_worker_subprocess(  # noqa: PLR0913 — one call site; a params object would just rename the six
     worker_id: str,
+    worker_count: int,
     nodeids: list[str],
     rootdir: str,
     base_args: list[str],
@@ -217,7 +221,7 @@ def _run_worker_subprocess(
     fd, report_path = tempfile.mkstemp(prefix=f"pytest-parallex-{worker_id}-", suffix=".reports")
     os.close(fd)
 
-    env = _worker_environment(worker_id, report_path, dict(os.environ))
+    env = _worker_environment(worker_id, worker_count, report_path, dict(os.environ))
 
     cmd = [sys.executable, "-m", "pytest", *base_args, *nodeids]
     try:

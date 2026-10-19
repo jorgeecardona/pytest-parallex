@@ -32,6 +32,7 @@ import pytest
 if TYPE_CHECKING:
     from multiprocessing.sharedctypes import Synchronized
 
+from pytest_parallex._env import worker_environ
 from pytest_parallex._loop import raise_if_collection_failed
 from pytest_parallex._reports import (
     ReportCollector,
@@ -180,8 +181,9 @@ class ForkRunner:
         """
         claim = multiprocessing.Value(ctypes.c_int, 0)  # index of the next unclaimed group
         children: list[_Child] = []
+        count = min(self.num_workers, len(groups))
 
-        for i in range(min(self.num_workers, len(groups))):
+        for i in range(count):
             worker_id = f"f{i}"
             fd, path = tempfile.mkstemp(prefix=f"pytest-parallex-{worker_id}-", suffix=".reports")
             os.close(fd)
@@ -207,7 +209,7 @@ class ForkRunner:
                 try:
                     # The child inherited a stopped listener; give it working logging back.
                     restart_quiesced(quiesced)
-                    code = self._run_claimed(groups, claim, worker_id, path)
+                    code = self._run_claimed(groups, claim, worker_id, path, count)
                 finally:
                     # os._exit: skip atexit/flush handlers, which belong to the parent's
                     # copy of the world and would double-run here.
@@ -221,11 +223,18 @@ class ForkRunner:
         claim: Synchronized[int],
         worker_id: str,
         path: str,
+        worker_count: int,
     ) -> int:
         """Claim groups until the queue drains, then pickle this worker's reports."""
         # First thing in the child, before any test can import boto/requests/urllib:
         # on macOS, make the fork-unsafe _scproxy path unreachable. See _safety.
         harden_darwin_fork_child()
+
+        # Post-fork on purpose: only this child sees the variables. The controller stays
+        # clean — like xdist's controller — so a session fixture hoisted pre-fork can't
+        # mistake itself for a worker, while everything after the fork (per-worker
+        # fixtures, the tests, sessionfinish hooks) reads the worker's identity. See _env.
+        os.environ.update(worker_environ(worker_id, worker_count))
 
         self.config._parallel_worker_id = worker_id  # type: ignore[attr-defined]
         session = cast("pytest.Session", self.config._parallex_session)  # type: ignore[attr-defined]

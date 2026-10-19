@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import threading
 
-# Kept in lockstep with pyproject.toml by scripts/bump-version; pyproject stays the
-# release trigger (version-guard and the publish check read it). A test asserts the two
-# never drift.
+# The single source of truth for the version; hatchling reads this literal (see
+# [tool.hatch.version] in pyproject.toml) so the two never disagree. scripts/bump-version
+# rewrites it, and version-guard enforces a bump on any src change.
 __version__ = "0.2.2"
 
 _worker_id_local = threading.local()

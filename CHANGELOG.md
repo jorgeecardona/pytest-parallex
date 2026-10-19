@@ -88,3 +88,24 @@ Driven by the first real-world macOS run and a coverage-gated CI adoption.
   pristine libinfo) with a per-endpoint cache; numeric addresses and everything a poisoned
   child could already do stay on the real `getaddrinfo` via an `AI_NUMERICHOST` first
   attempt. Verified on the suite that found it: 0 dead workers, 187/187 accounted for.
+
+## Unreleased
+
+- **xdist-compatible worker environment variables.** Fork and process workers now export
+  `PYTEST_XDIST_WORKER` and `PYTEST_XDIST_WORKER_COUNT`, plus `PYTEST_PARALLEX_WORKER`
+  and `PYTEST_PARALLEX_WORKER_COUNT` carrying the native id. The xdist-named variable
+  uses xdist's `gwN` format because the format is the interface: real consumers compare
+  the literal (scikit-learn elects its dataset downloader with `== "gw0"`) or strip `gw`
+  and parse the number (sentry carves per-worker Redis databases that way); scipy and
+  scikit-learn divide the BLAS thread pool by the count. All of these read the
+  environment at import time or in hooks, where no fixture can substitute — the variables
+  are what let such suites run under `--parallel` unchanged. The fork controller (and
+  everything pre-fork, hoisted session fixtures included) sees none of them, same as
+  xdist's controller; thread and async workers share one `os.environ` and honestly set
+  nothing — use the `worker_id` fixture there.
+- **Report-attribute transport pinned by test.** Extra attributes smuggled into
+  `TestReport.__dict__` — how hypothesis ships per-test statistics and
+  `--hypothesis-explain` patches to the controller — survive parallex's
+  worker→controller channel, in fork and process modes. Already true (the transport is
+  pytest's own serializer, which keeps unknown attributes); now a regression test keeps a
+  future custom transport from silently dropping them.

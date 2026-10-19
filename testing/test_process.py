@@ -106,11 +106,11 @@ class TestCoverageUnderProcess:
         from pytest_parallex.runner_process import _worker_environment
 
         environment = _worker_environment(
-            "w3", "reports.path", {"COVERAGE_FILE": "/data/.coverage"}
+            "w3", 4, "reports.path", {"COVERAGE_FILE": "/data/.coverage"}
         )
         assert environment["COVERAGE_FILE"] == "/data/.coverage.w3"
 
-        environment = _worker_environment("w3", "reports.path", {})
+        environment = _worker_environment("w3", 4, "reports.path", {})
         assert environment["COVERAGE_FILE"] == ".coverage.w3"
 
     def test_gate_applies_once_to_the_combined_run(self, pytester: pytest.Pytester) -> None:
