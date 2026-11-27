@@ -1,5 +1,5 @@
 site_name: pytest-parallex
-site_description: "pytest plugin that runs tests in parallel by fork, so a session fixture runs once per run."
+site_description: "pytest plugin that runs tests in parallel by fork, so a session fixture runs once per run"
 site_url: https://cardona-oss.gitlab.io/pytest-parallex/
 repo_url: https://gitlab.com/cardona-oss/pytest-parallex
 repo_name: cardona-oss/pytest-parallex
@@ -42,7 +42,7 @@ markdown_extensions:
 plugins:
   - search
   - llmstxt:
-      markdown_description: "With --parallel=fork, pytest-parallex runs session fixtures once in a controller process and then forks warm workers that inherit them, so a session fixture runs once per run instead of once per worker."
+      markdown_description: "pytest plugin that runs tests in parallel by fork, so a session fixture runs once per run. Session fixtures run once in the controller, workers inherit them through copy-on-write, and no FileLock workaround is needed."
       full_output: llms-full.txt
       sections:
         Usage documentation:

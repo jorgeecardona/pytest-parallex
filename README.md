@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://cardona-oss.gitlab.io/pytest-parallex/#quickstart">Quickstart</a> ·
   <a href="https://cardona-oss.gitlab.io/pytest-parallex/#modes">Modes</a> ·
-  <a href="https://cardona-oss.gitlab.io/pytest-parallex/#limitations">Limitations</a> ·
+  <a href="https://cardona-oss.gitlab.io/pytest-parallex/#limits">Limits</a> ·
   <a href="https://cardona-oss.gitlab.io/pytest-parallex/benchmarks/">Benchmarks</a> ·
   <a href="https://cardona-oss.gitlab.io/pytest-parallex/changelog/">Changelog</a>
 </p>
@@ -32,7 +32,7 @@ pytest --parallel=fork
 ```
 
 Fork mode is for Linux. On macOS it runs with caveats, and `--parallel=process` is the
-dependable mode there (see [Limitations](#limitations)). Windows has no `fork`: use
+dependable mode there (see [Limits](https://cardona-oss.gitlab.io/pytest-parallex/#limits)). Windows has no `fork`: use
 `--parallel=process`, which no CI job tests on Windows. `process` mode runs a session fixture
 once per worker, as xdist does.
 
@@ -40,45 +40,6 @@ It is also usually [faster than xdist](#is-it-faster-than-xdist): a forked worke
 process that already imported the suite, so no worker boots an interpreter.
 
 CI runs the suite on Python 3.10 to 3.15 on Linux and 3.12 to 3.15 on macOS. Status: beta.
-
-## Why pytest-parallex
-
-xdist starts each worker as a separate interpreter, and each one runs its own session. So a
-`scope="session"` fixture runs once per worker. The xdist docs say this and suggest a
-`FileLock` workaround. You can't fix it in your conftest: there's no point in xdist's
-design where one process could build something and hand it to the others.
-
-Forking gives you that point. `--parallel=fork` collects the tests, runs your session
-fixtures, and then forks. Each child inherits the already-built fixtures through
-copy-on-write and uses them without re-running anything.
-
-Counting how many times the fixture body actually runs:
-
-```console
-$ pytest -n 4                                  # pytest-xdist
-8 passed        session fixture ran 4 times
-
-$ pytest --parallel=fork --parallel-workers=4  # pytest-parallex
-8 passed        session fixture ran 1 time
-```
-
-`scope="session"` meaning session gets you two things:
-
-- One copy of the resource, not N. Eight xdist workers boot eight Postgres containers:
-  8x the memory, 8x the disk, 8x the pressure on the Docker daemon, and if you pay per seat,
-  per API call, or per licence, 8x that too. Here it's one, and each worker gets a database
-  on it. The wall clock barely moves; the resource bill does.
-- A plain fixture. No `FileLock`, no shared tmpdir, no "am I worker gw0" branch. A fixture
-  declared `scope="session"` runs once.
-
-What it does not do:
-
-- Fork everywhere. Fork mode is for Linux. Windows needs `--parallel=process`. macOS works
-  with hardening, but `process` is the dependable mode there (see [Limitations](#limitations)).
-- Split a module that owns a module- or class-scoped fixture. That module stays on one
-  worker, which keeps its fixture set up once.
-- Get around the GIL. `thread` and `async` help suites that wait, not suites that compute.
-- Stop early on `--maxfail` under fork. The count is right, but the run is not cut short.
 
 ## Install
 
@@ -120,6 +81,45 @@ the ones left to the workers on purpose (see
 `N FAILED to hoist (ran per-worker; PARALLEX_TRACE=1 for why)`; set `PARALLEX_TRACE=1` to see
 the reason on stderr.
 
+## Why pytest-parallex
+
+xdist starts each worker as a separate interpreter, and each one runs its own session. So a
+`scope="session"` fixture runs once per worker. The xdist docs say this and suggest a
+`FileLock` workaround. You can't fix it in your conftest: there's no point in xdist's
+design where one process could build something and hand it to the others.
+
+Forking gives you that point. `--parallel=fork` collects the tests, runs your session
+fixtures, and then forks. Each child inherits the already-built fixtures through
+copy-on-write and uses them without re-running anything.
+
+Counting how many times the fixture body actually runs:
+
+```console
+$ pytest -n 4                                  # pytest-xdist
+8 passed        session fixture ran 4 times
+
+$ pytest --parallel=fork --parallel-workers=4  # pytest-parallex
+8 passed        session fixture ran 1 time
+```
+
+`scope="session"` meaning session gets you two things:
+
+- One copy of the resource, not N. Eight xdist workers boot eight Postgres containers:
+  8x the memory, 8x the disk, 8x the pressure on the Docker daemon, and if you pay per seat,
+  per API call, or per licence, 8x that too. Here it's one, and each worker gets a database
+  on it. The wall clock barely moves; the resource bill does.
+- A plain fixture. No `FileLock`, no shared tmpdir, no "am I worker gw0" branch. A fixture
+  declared `scope="session"` runs once.
+
+What it does not do:
+
+- Fork everywhere. Fork mode is for Linux. Windows needs `--parallel=process`. macOS works
+  with hardening, but `process` is the dependable mode there (see [Limits](https://cardona-oss.gitlab.io/pytest-parallex/#limits)).
+- Split a module that owns a module- or class-scoped fixture. That module stays on one
+  worker, which keeps its fixture set up once.
+- Get around the GIL. `thread` and `async` help suites that wait, not suites that compute.
+- Stop early on `--maxfail` under fork. The count is right, but the run is not cut short.
+
 ## Key features
 
 - Session fixtures run once. Hoisted into the controller before the fork, inherited by every
@@ -150,7 +150,7 @@ pytest --parallel=fork --parallel-workers=8
 
 | mode | isolation | `scope="session"` runs | use when |
 |---|---|---|---|
-| `fork` | process per worker, warm | once, in the controller | Linux (macOS: see [Limitations](#limitations)), no extra thread running at fork time |
+| `fork` | process per worker, warm | once, in the controller | Linux (macOS: see [Limits](https://cardona-oss.gitlab.io/pytest-parallex/#limits)), no extra thread running at fork time |
 | `thread` | shared address space | once | tests are I/O-bound and don't mind sharing globals |
 | `async` | shared address space | once | same as `thread`, driven from an event loop |
 | `process` | fresh interpreter per worker | once per worker | tests mutate process-global state, macOS, or Windows (not tested in CI) |
@@ -295,7 +295,7 @@ def pytest_parallex_auto_num_workers(config):
     return 8
 ```
 
-## Limitations
+## Limits
 
 - `--maxfail` won't cut a fork run short. Workers finish the group they claimed and the
   controller replays the reports afterwards, so the count is right but the run isn't
