@@ -6,7 +6,6 @@ needs:
     text: >
       When the developer runs the suite in parallel, they can rely on a scope="session" fixture body
       running once for the whole run, not once per worker.
-    must: true
     sources:
       - {kind: secondary, date: 2026-11-07, locator: "README.md#key-features (Session fixtures run once)"}
     proofs:
@@ -28,7 +27,6 @@ needs:
     text: >
       When the developer picks fork, thread, async or process mode, they can get the same outcomes as
       a serial run.
-    must: true
     sources:
       - {kind: secondary, date: 2026-11-07, locator: "README.md#modes"}
     proofs:
